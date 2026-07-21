@@ -278,16 +278,18 @@ function presenterPage(key) {
   /* výsledková obrazovka */
   .results{display:none;flex:1;flex-direction:column}
   .results.show{display:flex}
-  .res-title{font-family:'Playfair Display',serif;font-size:clamp(30px,4vw,52px);margin-bottom:22px}
-  .res-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px 46px;flex:1;align-content:start}
-  .res-q{display:flex;gap:10px;align-items:baseline;font-family:'Playfair Display',serif;
-    font-size:clamp(19px,1.9vw,27px);font-weight:700;margin-bottom:8px;line-height:1.1}
-  .res-n{font-family:'JetBrains Mono',monospace;color:var(--purple);font-weight:700;font-size:.8em}
-  .res-row{display:grid;grid-template-columns:118px 1fr 92px;align-items:center;gap:12px;margin:5px 0}
-  .res-lab{font-size:17px;font-weight:600;text-align:right;color:#d9ccf5}
-  .res-track{position:relative;height:22px;border-radius:6px;background:rgba(255,255,255,.05);overflow:hidden}
-  .res-fill{position:absolute;inset:0 auto 0 0;border-radius:6px;background:var(--purple)}
-  .res-val{font-family:'JetBrains Mono',monospace;font-size:15px;color:#fff}
+  .res-title{font-family:'Playfair Display',serif;font-size:clamp(28px,3.4vw,46px);margin-bottom:18px}
+  .res-grid{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:1fr;gap:20px 30px;flex:1}
+  .res-card{display:flex;flex-direction:column;background:rgba(255,255,255,.025);
+    border:1px solid rgba(155,54,247,.18);border-radius:16px;padding:16px 24px}
+  .res-q{font-family:'Playfair Display',serif;font-size:clamp(19px,2vw,28px);font-weight:700;
+    margin-bottom:10px;line-height:1.1}
+  .res-bars{display:flex;flex-direction:column;justify-content:space-around;flex:1;gap:7px}
+  .res-row{display:grid;grid-template-columns:120px 1fr 96px;align-items:center;gap:14px}
+  .res-lab{font-size:18px;font-weight:600;text-align:right;color:#d9ccf5}
+  .res-track{position:relative;height:24px;border-radius:7px;background:rgba(255,255,255,.06);overflow:hidden}
+  .res-fill{position:absolute;inset:0 auto 0 0;border-radius:7px;background:var(--purple)}
+  .res-val{font-family:'JetBrains Mono',monospace;font-size:16px;color:#fff}
   .back-wrap{display:flex;justify-content:center;margin-top:16px}
   .back-btn{display:inline-flex;align-items:center;gap:.5em;padding:.8em 1.7em;border-radius:999px;
     background:var(--purple);color:#fff;font-family:'JetBrains Mono',monospace;font-weight:600;font-size:17px;
@@ -390,7 +392,7 @@ function render(st){
 
 function renderResults(st){
   const all = st.all || [];
-  $('resGrid').innerHTML = QS.map((q,qi)=>{
+  $('resGrid').innerHTML = QS.map((q)=>{
     const r = all.find(a=>a.id===q.id) || {counts:{},total:0};
     const rows = q.options.map(o=>{
       const c = r.counts[o.id]||0;
@@ -399,7 +401,7 @@ function renderResults(st){
            + '<div class="res-track"><div class="res-fill" style="width:'+(c>0?Math.max(pct,2):0)+'%"></div></div>'
            + '<div class="res-val">'+c+' · '+pct+'%</div></div>';
     }).join('');
-    return '<div class="res-card"><div class="res-q"><span class="res-n">'+(qi+1)+'</span><span>'+q.text+'</span></div>'+rows+'</div>';
+    return '<div class="res-card"><div class="res-q">'+q.text+'</div><div class="res-bars">'+rows+'</div></div>';
   }).join('');
 }
 
