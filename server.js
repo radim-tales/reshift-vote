@@ -7,14 +7,16 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { QUESTIONS, OUTRO } = require('./questions.js');
+const { QUESTIONS } = require('./questions.js');
 
 const PORT = process.env.PORT || 3000;
 const PRESENTER_KEY = process.env.PRESENTER_KEY || 'reshift2026';
+// Kam vede tlačítko "Zpět do prezentace" na výsledkové obrazovce
+const DECK_URL = process.env.DECK_URL || 'https://ai-transformace.reshift.cz/';
 
 // ---- Stav v paměti ---------------------------------------------------------
 const state = { index: 0, revealed: false };
-// votes[questionId] = { clientId: optionId }  (přehlasování přepíše)
+// votes[questionId] = { clientId: optionId }
 const votes = {};
 QUESTIONS.forEach(q => { votes[q.id] = {}; });
 
@@ -37,7 +39,16 @@ function publicState() {
   const counts = q ? tally(q.id) : {};
   let total = 0;
   for (const k in counts) total += counts[k];
-  return { index: state.index, total, count: QUESTIONS.length, revealed: state.revealed, atEnd, counts };
+  const s = { index: state.index, total, count: QUESTIONS.length, revealed: state.revealed, atEnd, counts };
+  if (atEnd) {
+    // přehled všech 6 hlasování pro výslednou obrazovku
+    s.all = QUESTIONS.map(qq => {
+      const c = tally(qq.id);
+      let t = 0; for (const k in c) t += c[k];
+      return { id: qq.id, counts: c, total: t };
+    });
+  }
+  return s;
 }
 
 function broadcast() {
@@ -56,8 +67,8 @@ function readBody(req, cb) {
   req.on('end', () => { try { cb(JSON.parse(data || '{}')); } catch (e) { cb(null); } });
 }
 
-// Otázky pro telefon - bez správné odpovědi a debriefu.
-const QUESTIONS_VOTER = QUESTIONS.map(q => ({ id: q.id, phase: q.phase, type: q.type, text: q.text, options: q.options }));
+// Otázky pro telefon - jen to nutné.
+const QUESTIONS_VOTER = QUESTIONS.map(q => ({ id: q.id, text: q.text, options: q.options }));
 
 // ---- Server ----------------------------------------------------------------
 const server = http.createServer((req, res) => {
@@ -92,6 +103,8 @@ const server = http.createServer((req, res) => {
       if (!q || !q.options.some(o => o.id === body.oid)) return send(res, 400, 'application/json', '{"ok":false}');
       // hlasovat lze jen pro aktuálně zobrazenou otázku
       if (QUESTIONS[state.index] && QUESTIONS[state.index].id !== body.qid) return send(res, 409, 'application/json', '{"ok":false,"reason":"stale"}');
+      // jeden hlas na klienta a otázku - pokud už hlasoval, neměň
+      if (Object.prototype.hasOwnProperty.call(votes[q.id], body.clientId)) return send(res, 200, 'application/json', '{"ok":true,"already":true}');
       votes[q.id][body.clientId] = body.oid;
       broadcast();
       return send(res, 200, 'application/json', '{"ok":true}');
@@ -149,7 +162,7 @@ const HEAD = `
 <style>
   :root{
     --bg:#0d0218; --bg2:#1f0a3a; --ink:#f8faff; --muted:#b79fe0;
-    --purple:#9b36f7; --coral:#ff6b6b; --green:#28c840;
+    --purple:#9b36f7; --green:#28c840;
     --line:rgba(155,54,247,.28);
   }
   *{box-sizing:border-box;margin:0;padding:0}
@@ -157,10 +170,6 @@ const HEAD = `
   body{background:radial-gradient(1200px 800px at 50% -10%, #1f0a3a 0%, #0d0218 60%);color:var(--ink);
     font-family:'Outfit',system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
   .mono{font-family:'JetBrains Mono',monospace}
-  .phase{display:inline-block;font-family:'JetBrains Mono',monospace;font-size:14px;letter-spacing:.18em;
-    text-transform:uppercase;padding:6px 14px;border-radius:999px;border:1px solid var(--line)}
-  .phase.det{color:#c9a2ff;border-color:rgba(155,54,247,.5)}
-  .phase.prob{color:#ffb0b0;border-color:rgba(255,107,107,.5)}
 </style>`;
 
 // -------- Telefon -----------------------------------------------------------
@@ -175,16 +184,15 @@ function voterPage() {
     cursor:pointer;transition:transform .08s, border-color .15s, background .15s}
   button.opt:active{transform:scale(.98)}
   button.opt.sel{background:var(--purple);border-color:var(--purple);color:#fff}
-  body.prob button.opt.sel{background:var(--coral);border-color:var(--coral)}
-  .done{text-align:center;padding-top:12px;color:var(--muted);font-size:16px;min-height:24px}
+  button.opt:disabled{cursor:default;opacity:.55}
+  button.opt.sel:disabled{opacity:1}
+  .done{text-align:center;padding-top:14px;color:var(--muted);font-size:16px;min-height:24px}
   .end{text-align:center}
   .end h1{font-family:'Playfair Display',serif;font-size:clamp(30px,8vw,42px);margin-bottom:12px}
   .end p{color:var(--muted);font-size:18px}
-  .waiting{color:var(--muted);text-align:center;font-size:18px;padding:40px 0}
 </style></head>
 <body>
   <div class="wrap">
-    <div id="head"><span class="phase" id="phase"></span></div>
     <div class="q" id="q"></div>
     <div class="opts" id="opts"></div>
     <div class="done" id="done"></div>
@@ -194,39 +202,40 @@ const QS = ${JSON.stringify(QUESTIONS_VOTER)};
 let cid = localStorage.getItem('rv_cid');
 if(!cid){ cid = 'c'+Math.abs(Math.floor((performance.now()*1e6)%1e12))+'_'+(location.host.length); localStorage.setItem('rv_cid',cid); }
 let cur = -1;
+const voted = {};   // voted[qid] = true (jen v paměti této relace)
 const $=id=>document.getElementById(id);
 
 function render(st){
-  document.body.classList.remove('det','prob');
   if(st.atEnd){
-    $('head').style.display='none'; $('opts').innerHTML=''; $('done').textContent='';
-    $('q').outerHTML = '<div class="q end"><h1>Díky!</h1><p>Sledujte plátno.</p></div>';
-    cur = 'end'; return;
+    if(cur==='end') return;
+    $('opts').innerHTML=''; $('done').textContent='';
+    $('q').innerHTML='<span class="end"><h1>Díky!</h1><p>Sledujte plátno.</p></span>';
+    cur='end'; return;
   }
   const q = QS[st.index];
-  if(cur === st.index) return; // stejná otázka, nepřekresluj (ať drží výběr)
+  if(cur === st.index) return;   // stejná otázka - nepřekresluj (drží zámek/výběr)
   cur = st.index;
-  $('head').style.display='';
-  const ph=$('phase'); ph.className='phase '+(q.phase==='det'?'det':'prob');
-  ph.textContent = q.phase==='det' ? 'Deterministické' : 'Pravděpodobnostní';
-  document.body.classList.add(q.phase==='det'?'det':'prob');
+
+  const locked = !!voted[q.id];
   $('q').textContent = q.text;
-  const mine = localStorage.getItem('rv_vote_'+q.id);
   $('opts').innerHTML='';
   q.options.forEach(o=>{
     const b=document.createElement('button');
-    b.className='opt'+(mine===o.id?' sel':'');
+    b.className='opt';            // VŽDY bez označení na začátku
     b.textContent=o.label;
-    b.onclick=()=>vote(q,o.id);
+    b.disabled = locked;
+    b.onclick=()=>vote(q,o.id,b);
     $('opts').appendChild(b);
   });
-  $('done').textContent = mine ? 'Zaznamenáno. Klidně přehlasuj.' : '';
+  $('done').textContent = locked ? 'Zaznamenáno.' : '';
 }
 
-function vote(q,oid){
-  [...document.querySelectorAll('.opt')].forEach((b,i)=>b.classList.toggle('sel', q.options[i].id===oid));
-  localStorage.setItem('rv_vote_'+q.id, oid);
-  $('done').textContent='Zaznamenáno. Klidně přehlasuj.';
+function vote(q,oid,btn){
+  if(voted[q.id]) return;         // jen jeden hlas
+  voted[q.id]=true;
+  [...document.querySelectorAll('.opt')].forEach(b=>{ b.disabled=true; b.classList.remove('sel'); });
+  btn.classList.add('sel');
+  $('done').textContent='Zaznamenáno.';
   fetch('/vote',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({clientId:cid,qid:q.id,oid})}).catch(()=>{});
 }
@@ -244,9 +253,9 @@ function presenterPage(key) {
 <style>
   .stage{min-height:100dvh;display:flex;flex-direction:column;padding:40px 56px 24px}
   .top{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
-  .progress{display:flex;gap:8px;margin-top:14px}
+  .progress{display:flex;gap:8px}
   .dot{width:34px;height:5px;border-radius:3px;background:rgba(255,255,255,.14)}
-  .dot.on{background:var(--purple)} .dot.oncoral{background:var(--coral)}
+  .dot.on{background:var(--purple)}
   .qr{background:#fff;padding:10px;border-radius:12px;text-align:center;min-width:150px}
   .qr canvas,.qr img{display:block}
   .qr .url{color:#0d0218;font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:600;margin-top:6px}
@@ -258,35 +267,37 @@ function presenterPage(key) {
   .track{position:relative;height:56px;border-radius:12px;background:rgba(255,255,255,.05);overflow:hidden}
   .fill{position:absolute;inset:0 auto 0 0;width:0;border-radius:12px;transition:width .6s cubic-bezier(.2,.8,.2,1);
     background:var(--purple)}
-  body.prob .fill{background:var(--coral)}
   .fill.correct{background:var(--green)!important}
   .val{position:absolute;right:16px;top:50%;transform:translateY(-50%);font-family:'JetBrains Mono',monospace;
     font-size:24px;font-weight:600;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.5)}
-  .debrief{margin-top:18px;padding:22px 26px;border-left:4px solid var(--purple);background:rgba(155,54,247,.08);
-    border-radius:0 14px 14px 0;font-size:26px;line-height:1.35;max-width:1100px;display:none}
-  body.prob .debrief{border-left-color:var(--coral);background:rgba(255,107,107,.08)}
-  .debrief.show{display:block}
   .controls{display:flex;gap:12px;align-items:center;margin-top:20px;flex-wrap:wrap}
   .controls button{appearance:none;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--ink);
     font-family:'JetBrains Mono',monospace;font-size:14px;padding:11px 16px;border-radius:10px;cursor:pointer}
   .controls button:hover{border-color:var(--purple)}
   .controls .hint{color:var(--muted);font-size:13px;margin-left:auto}
-  /* outro */
-  .outro{display:none;flex-direction:column;justify-content:center;flex:1}
-  .outro.show{display:flex}
-  .outro h1{font-family:'Playfair Display',serif;font-size:clamp(38px,5.5vw,68px);margin-bottom:32px;max-width:16ch}
-  .outro li{font-size:26px;line-height:1.4;margin:14px 0;padding-left:26px;position:relative;max-width:1200px;color:#e7dcff}
-  .outro li:before{content:'→';position:absolute;left:0;color:var(--purple)}
-  .outro li:last-child{color:#fff;font-weight:700;font-size:30px}
-  .keybad{color:#ff8a8a;text-align:center;padding-top:30vh;font-family:'JetBrains Mono',monospace}
+  /* výsledková obrazovka */
+  .results{display:none;flex:1;flex-direction:column}
+  .results.show{display:flex}
+  .res-title{font-family:'Playfair Display',serif;font-size:clamp(30px,4vw,52px);margin-bottom:22px}
+  .res-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px 46px;flex:1;align-content:start}
+  .res-q{display:flex;gap:10px;align-items:baseline;font-family:'Playfair Display',serif;
+    font-size:clamp(19px,1.9vw,27px);font-weight:700;margin-bottom:8px;line-height:1.1}
+  .res-n{font-family:'JetBrains Mono',monospace;color:var(--purple);font-weight:700;font-size:.8em}
+  .res-row{display:grid;grid-template-columns:118px 1fr 92px;align-items:center;gap:12px;margin:5px 0}
+  .res-lab{font-size:17px;font-weight:600;text-align:right;color:#d9ccf5}
+  .res-track{position:relative;height:22px;border-radius:6px;background:rgba(255,255,255,.05);overflow:hidden}
+  .res-fill{position:absolute;inset:0 auto 0 0;border-radius:6px;background:var(--purple)}
+  .res-val{font-family:'JetBrains Mono',monospace;font-size:15px;color:#fff}
+  .back-wrap{display:flex;justify-content:center;margin-top:16px}
+  .back-btn{display:inline-flex;align-items:center;gap:.5em;padding:.8em 1.7em;border-radius:999px;
+    background:var(--purple);color:#fff;font-family:'JetBrains Mono',monospace;font-weight:600;font-size:17px;
+    text-decoration:none;letter-spacing:.03em}
+  .keybad{color:#c9a2ff;text-align:center;padding-top:30vh;font-family:'JetBrains Mono',monospace}
 </style></head>
 <body>
 <div class="stage">
   <div class="top">
-    <div>
-      <span class="phase" id="phase"></span>
-      <div class="progress" id="progress"></div>
-    </div>
+    <div class="progress" id="progress"></div>
     <div class="qr" id="qrbox"><div id="qr"></div><div class="url" id="qrurl"></div></div>
   </div>
 
@@ -294,10 +305,15 @@ function presenterPage(key) {
     <div class="q" id="q"></div>
     <div class="total" id="total"></div>
     <div class="bars" id="bars"></div>
-    <div class="debrief" id="debrief"></div>
   </div>
 
-  <div class="outro" id="outro"></div>
+  <div class="results" id="results">
+    <div class="res-title">Výsledky</div>
+    <div class="res-grid" id="resGrid"></div>
+    <div class="back-wrap">
+      <a class="back-btn" href="${DECK_URL}" onclick="window.close()">← Zpět do prezentace</a>
+    </div>
+  </div>
 
   <div class="controls" id="controls">
     <button data-a="prev">← Zpět</button>
@@ -317,7 +333,6 @@ function presenterPage(key) {
 const KEY = ${JSON.stringify(key)};
 const OK  = ${JSON.stringify(key === PRESENTER_KEY)};
 const QS  = ${JSON.stringify(QUESTIONS)};
-const OUTRO = ${JSON.stringify(OUTRO)};
 const $=id=>document.getElementById(id);
 
 if(!OK){ $('keybad').style.display='block'; document.querySelector('.stage').style.display='none'; }
@@ -330,29 +345,24 @@ if(!OK){ $('keybad').style.display='block'; document.querySelector('.stage').sty
   catch(e){ $('qr').textContent='QR'; }
 })();
 
-let last = -2, lastRevealed = null;
+let last = -2;
 
 function render(st){
-  // progress dots
+  // tečky postupu - vše fialově
   const prog=$('progress'); prog.innerHTML='';
   for(let i=0;i<st.count;i++){ const d=document.createElement('div');
-    const q=QS[i]; d.className='dot'+(i<=st.index && !st.atEnd ? (q.phase==='prob'?' oncoral':' on') : (st.atEnd?' on':''));
-    if(i>st.index) d.className='dot'; prog.appendChild(d); }
+    d.className='dot'+((!st.atEnd && i<=st.index) || st.atEnd ? ' on':''); prog.appendChild(d); }
 
   if(st.atEnd){
-    document.body.classList.remove('det','prob');
-    $('main').style.display='none'; $('phase').style.display='none';
-    const o=$('outro'); o.className='outro show';
-    o.innerHTML='<h1>'+OUTRO.title+'</h1><ul style="list-style:none">'+OUTRO.lines.map(l=>'<li>'+l+'</li>').join('')+'</ul>';
+    $('main').style.display='none';
+    $('qrbox').style.display='none';           // na výsledcích žádné QR
+    $('results').className='results show';
+    renderResults(st);
     last=-2; return;
   }
-  $('main').style.display=''; $('phase').style.display=''; $('outro').className='outro';
+  $('main').style.display=''; $('qrbox').style.display=''; $('results').className='results';
 
   const q=QS[st.index];
-  document.body.classList.remove('det','prob'); document.body.classList.add(q.phase==='det'?'det':'prob');
-  const ph=$('phase'); ph.className='phase '+(q.phase==='det'?'det':'prob');
-  ph.textContent = q.phase==='det'?'Deterministické · jedna pravda':'Pravděpodobnostní · záleží na kontextu';
-
   if(st.index!==last){
     last=st.index;
     $('q').textContent=q.text;
@@ -364,7 +374,6 @@ function render(st){
     });
   }
 
-  // hodnoty
   const total=st.total||0;
   q.options.forEach(o=>{
     const c=st.counts[o.id]||0;
@@ -377,10 +386,21 @@ function render(st){
     val.textContent = c + (total? '  ·  '+pct+'%':'');
   });
   $('total').textContent = 'Hlasů: '+total;
+}
 
-  const db=$('debrief');
-  db.textContent=q.debrief||'';
-  db.className='debrief'+(st.revealed?' show':'');
+function renderResults(st){
+  const all = st.all || [];
+  $('resGrid').innerHTML = QS.map((q,qi)=>{
+    const r = all.find(a=>a.id===q.id) || {counts:{},total:0};
+    const rows = q.options.map(o=>{
+      const c = r.counts[o.id]||0;
+      const pct = r.total? Math.round(c/r.total*100):0;
+      return '<div class="res-row"><div class="res-lab">'+o.label+'</div>'
+           + '<div class="res-track"><div class="res-fill" style="width:'+(c>0?Math.max(pct,2):0)+'%"></div></div>'
+           + '<div class="res-val">'+c+' · '+pct+'%</div></div>';
+    }).join('');
+    return '<div class="res-card"><div class="res-q"><span class="res-n">'+(qi+1)+'</span><span>'+q.text+'</span></div>'+rows+'</div>';
+  }).join('');
 }
 
 // ovládání
