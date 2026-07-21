@@ -1,0 +1,16 @@
+# závislosti (žádné nemáme, ale pro jistotu)
+node_modules/
+npm-debug.log*
+yarn-error.log*
+
+# lokální / systémové
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+
+# editory
+.vscode/
+.idea/
+*.swp
